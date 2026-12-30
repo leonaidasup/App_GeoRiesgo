@@ -1,0 +1,359 @@
+# API de Actas Geológicas (backend)
+
+Backend en FastAPI para recibir actas de campo (texto, coordenadas GPS y fotos)
+desde la app móvil. Esta versión es el MVP: login, actas, fotos, auditoría y
+control de duplicados.
+
+---
+
+## 1. Requisitos
+
+- Windows con PowerShell
+- Python 3.11 o superior (`python --version` para comprobarlo)
+- No hay que instalar ninguna base de datos: en desarrollo se usa SQLite,
+  que ya viene incluido con Python
+
+---
+
+## 2. Estructura del proyecto
+
+```
+App_GeoRiesgo/
+  app/                    código del servidor
+    routers/              auth.py, actas.py, fotos.py, admin.py
+  scripts/                herramientas de prueba y administración
+  storage/                fotos recibidas (se crea sola)
+  dev.db                  base de datos de pruebas (se crea sola)
+  .env                    configuración privada (NO se sube a GitHub)
+  .env.example            plantilla de configuración
+  requirements.txt
+```
+
+---
+
+## 3. Instalación (solo la primera vez)
+
+Todos los comandos se ejecutan desde la carpeta raíz del proyecto.
+
+**3.1 Crear y activar el entorno virtual**
+
+```powershell
+python -m venv .venv
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+.\.venv\Scripts\Activate.ps1
+```
+
+Resultado esperado: la línea de comandos empieza con `(.venv)`.
+
+**3.2 Instalar las librerías**
+
+```powershell
+pip install -r requirements.txt
+```
+
+Resultado esperado: termina con `Successfully installed ...` y sin errores en rojo.
+
+**3.3 Crear el archivo de configuración**
+
+```powershell
+copy .env.example .env
+```
+
+Genera una clave secreta propia:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Abre `.env` con `notepad .env` y reemplaza el valor de `SECRET_KEY` con lo que
+imprimió (sin espacios ni comillas). Debe quedar así:
+
+```dotenv
+SECRET_KEY=la-clave-que-generaste
+DATABASE_URL=sqlite:///./dev.db
+STORAGE_DIR=./storage
+TOKEN_HORAS=12
+MAX_FOTO_MB=10
+HABILITAR_DOCS=true
+CORS_ORIGINS=
+```
+
+Comprueba que el archivo se llama `.env` y no `.env.txt`:
+
+```powershell
+dir -Force .env*
+```
+
+Deben aparecer `.env` y `.env.example`.
+
+**3.4 Crear el usuario administrador**
+
+```powershell
+python -m scripts.crear_admin --correo admin@gmail.com --nombre "admin"
+```
+
+Pide la clave dos veces (mínimo 10 caracteres). **No se ve nada mientras
+escribes**, es normal. Ejecuta este comando solo, sin pegar otras líneas debajo.
+
+Resultado esperado: `Administrador creado.` y aparece el archivo `dev.db`.
+
+---
+
+## 4. Arrancar el servidor
+
+```powershell
+uvicorn app.main:app --reload
+```
+
+Resultado esperado:
+
+```
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+INFO:     Application startup complete.
+```
+
+**Deja esta terminal abierta**: si la cierras, el servidor se detiene.
+Para las pruebas siguientes abre una **segunda terminal**, actívale el entorno
+(`.\.venv\Scripts\Activate.ps1`) y colócate en la carpeta del proyecto.
+
+---
+
+## 5. Comprobar que funciona
+
+### 5.1 Respuesta del servidor
+
+Abre en el navegador `http://127.0.0.1:8000/salud`.
+
+Resultado esperado: `{"estado":"ok"}`
+
+(La dirección `http://127.0.0.1:8000/` sin nada más da `404 Not Found`. Es
+normal: la API no tiene página de inicio.)
+
+### 5.2 Documentación interactiva
+
+Abre `http://127.0.0.1:8000/docs`. Muestra todos los endpoints y permite
+probarlos.
+
+### 5.3 Login desde /docs
+
+1. Abre `POST /auth/login`, pulsa **Try it out** y pega:
+
+```json
+{
+  "correo": "admin@gmail.com",
+  "clave": "LA-CLAVE-QUE-CREASTE",
+  "device_uid": "pruebas-001",
+  "device_nombre": "Mi PC"
+}
+```
+
+2. Pulsa **Execute**.
+
+Resultado esperado: código `200` y una respuesta con `access_token`,
+`nombre: "admin"` y `rol: "admin"`.
+
+3. Copia el `access_token` (sin comillas), pulsa **Authorize** (arriba a la
+derecha), pégalo y confirma.
+4. Ejecuta `GET /actas`. Resultado esperado: `200` y `[]` (aún no hay actas).
+
+El token dura 12 horas. Si vence, aparece `401`: repite el login.
+
+---
+
+## 6. Pruebas con scripts
+
+Los scripts usan el correo y la clave del administrador. Si tu clave es otra,
+edita las líneas `CORREO` y `CLAVE` al inicio de cada script.
+El servidor debe estar corriendo.
+
+### 6.1 Enviar un acta de prueba
+
+```powershell
+python -m scripts.enviar_acta
+```
+
+Resultado esperado:
+
+```
+LOGIN: 200
+PUT /actas/<uuid>: 201
+{ ...el acta guardada, con "fotos_recibidas": 0 y "completa": false... }
+Reenvío del mismo PUT: 200 (esperado: 200)
+GET /actas: 200 -> cantidad: 1
+```
+
+Qué demuestra: el acta se guarda con `201`, y reenviarla **no la duplica**
+(`200`). Apunta el `<uuid>` que imprime: es el id del acta.
+
+### 6.2 Subir una foto
+
+Con la imagen mínima de prueba:
+
+```powershell
+python -m scripts.enviar_foto ID_DEL_ACTA
+```
+
+Con una foto real (usa comillas si la ruta tiene espacios):
+
+```powershell
+python -m scripts.enviar_foto ID_DEL_ACTA "C:\ruta\a\mi\foto.png"
+```
+
+Resultado esperado:
+
+```
+LOGIN: 200
+SUBIR FOTO: 201 (esperado: 201)
+{ ...datos de la foto... }
+REENVÍO: 200 (esperado: 200)
+ACTA -> fotos_recibidas: 1 | completa: True
+DESCARGA: 200 | idéntica a la original: True
+```
+
+Qué demuestra: la foto se sube con `201`; reenviarla no la duplica (`200`); el
+acta pasa a `completa: true` cuando llega a las fotos esperadas; y la foto
+descargada es **idéntica** a la original.
+
+Cada ejecución crea una foto nueva con su propio id, por eso después de varias
+pruebas el acta puede mostrar más de una foto.
+
+### 6.3 Descargar una foto y verificarla
+
+El `foto_id` está en `GET /actas/{id}` (dentro de `fotos`) y es también el
+nombre del archivo en `storage\fotos\<id_acta>\`.
+
+```powershell
+python -m scripts.bajar_foto ID_DE_LA_FOTO
+```
+
+Resultado esperado:
+
+```
+Guardada como: descargada_xxxxxxxx.png
+SHA-256: <una huella larga en hexadecimal>
+```
+
+Para comprobar que no se alteró, compara con la original:
+
+```powershell
+Get-FileHash "C:\ruta\a\la\original.png" -Algorithm SHA256
+Get-FileHash .\descargada_xxxxxxxx.png -Algorithm SHA256
+```
+
+Resultado esperado: los dos valores `Hash` son exactamente iguales.
+
+### 6.4 Ver las fotos guardadas en el servidor
+
+```powershell
+dir storage\fotos\ID_DEL_ACTA
+```
+
+Resultado esperado: un archivo por foto, con el `foto_id` como nombre.
+
+### 6.5 Diagnóstico (solo si algo falla)
+
+```powershell
+python -m scripts.diagnostico
+```
+
+Revisa la configuración, las tablas, el usuario y la escritura en la base, y
+se detiene en el primer paso que falla mostrando el error.
+
+---
+
+## 7. Qué endpoints existen
+
+| Método | Ruta | Para qué | Quién |
+|---|---|---|---|
+| POST | `/auth/login` | Iniciar sesión, devuelve token | Todos |
+| PUT | `/actas/{acta_id}` | Guardar un acta (idempotente) | Dueño del acta |
+| GET | `/actas` | Listar actas (`desde`, `limite`, `orden`) | Técnico: las suyas. Admin: todas |
+| GET | `/actas/{acta_id}` | Ver una acta | Dueño o admin |
+| POST | `/actas/{acta_id}/fotos` | Subir una foto | Dueño del acta |
+| GET | `/fotos/{foto_id}/archivo` | Descargar una foto | Dueño o admin |
+| POST | `/usuarios` | Crear usuario | Admin |
+| GET | `/usuarios` | Listar usuarios | Admin |
+| POST | `/usuarios/{id}/desactivar` | Desactivar usuario | Admin |
+| GET | `/dispositivos` | Listar dispositivos | Admin |
+| POST | `/dispositivos/{id}/revocar` | Bloquear un dispositivo | Admin |
+| GET | `/salud` | Comprobar que el servidor responde | Público |
+
+---
+
+## 8. Reglas importantes del servidor
+
+- **El celular genera los ids (UUID).** Si un envío se corta y se reintenta, el
+  servidor reconoce el id y no duplica.
+- **Respuestas de `PUT /actas/{id}`:** `201` si es nueva, `200` si ya existía
+  igual, `409` si el id existe con otro contenido, `422` si el hash no coincide.
+- **Una acta recibida no se modifica.** Una corrección se envía como acta nueva.
+- **Hash de integridad.** Cada acta lleva un SHA-256 del contenido, que el
+  servidor recalcula y compara. El formato exacto está en `app/integridad.py`
+  y la app móvil debe calcularlo igual.
+- **Fotos:** solo JPEG, PNG o WEBP, máximo 10 MB. El servidor verifica el
+  formato por el contenido y recalcula el SHA-256 antes de guardar.
+- **Sesiones por dispositivo.** Un administrador puede revocar un dispositivo
+  perdido y deja de funcionar de inmediato.
+- **Auditoría.** Se registran logins (fallidos incluidos), creación y consulta
+  de actas, y subida y descarga de fotos.
+- **Límite de login.** Más de 5 intentos fallidos en 15 minutos devuelven `429`.
+
+---
+
+## 9. Errores comunes
+
+| Mensaje o síntoma | Causa probable | Solución |
+|---|---|---|
+| `Field required ... secret_key` | No existe `.env`, tiene otro nombre o está en otra carpeta | Revisar el paso 3.3 |
+| `SECRET_KEY debe tener al menos 32 caracteres` | Clave demasiado corta | Generar una con el comando del paso 3.3 |
+| `python` no se reconoce | Python fuera del PATH | Probar con `py` |
+| `dir /a` da error | Esa sintaxis es de CMD | En PowerShell usar `dir -Force` |
+| `ModuleNotFoundError` | Entorno virtual sin activar | Repetir el paso 3.1 |
+| `500` en el login | Error interno | Ver el traceback en la terminal del servidor; la última línea indica la causa. Si dice que falta una función de un módulo, el archivo quedó vacío al pegarlo |
+| `401` en el login | Clave o correo incorrectos | Usar los del paso 3.4 |
+| `401` en otros endpoints | Token vencido o sin autorizar | Repetir el login y **Authorize** |
+| `404 "Acta no encontrada"` | El id no existe | Listar con `GET /actas` y copiar el id correcto |
+| `422` en `PUT /actas` | El hash no coincide con el contenido | Usar el script `enviar_acta`, que lo calcula solo |
+| `415` al subir foto | El archivo no es JPEG, PNG ni WEBP | Usar otra imagen |
+| `413` al subir foto | Pesa más de 10 MB | Comprimirla |
+| `429` en el login | Demasiados intentos fallidos | Esperar 15 minutos o reiniciar el servidor |
+| `FileNotFoundError` en `enviar_foto` | Ruta mal escrita o sin extensión | Verificar con `dir` y usar comillas |
+
+---
+
+## 10. Empezar de cero
+
+Detén el servidor (`Ctrl + C`) y borra los datos de prueba:
+
+```powershell
+Remove-Item dev.db
+Remove-Item -Recurse -Force storage
+```
+
+Luego repite el paso 3.4 (crear administrador) y vuelve a arrancar.
+
+---
+
+## 11. Antes de usar datos reales
+
+Esta versión es para desarrollo. Antes de producción:
+
+1. Crear un administrador nuevo con una clave larga y generar una `SECRET_KEY`
+   nueva. Nunca compartir el `.env`.
+2. Pasar a PostgreSQL (`DATABASE_URL=postgresql+psycopg://usuario:clave@host:5432/base`).
+3. Desplegar con HTTPS y poner `HABILITAR_DOCS=false`.
+4. Guardar `storage/` en un **volumen persistente y cifrado**, con respaldos
+   automáticos probados.
+5. Cambiar `create_all` por migraciones con Alembic.
+6. Revisar con la entidad contratante los requisitos de protección de datos
+   (Ley 1581 de 2012 y condiciones del contrato).
+7. Sacar la carpeta del proyecto de OneDrive, para que no sincronice
+   `dev.db` ni `storage/`.
+
+---
+
+## 12. Siguiente paso
+
+App Android con Flutter: login, base local cifrada (SQLCipher), formulario con
+GPS y fotos, cálculo del hash en Dart idéntico al de `integridad.py`, y cola de
+sincronización con reintentos.
